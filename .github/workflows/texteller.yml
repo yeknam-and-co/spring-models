@@ -1,0 +1,95 @@
+# Copies the TexTeller formula reader (Apache-2.0, by OleehyO) from Hugging Face,
+# makes 8-bit versions of its ONNX files that Spring's math reader can run,
+# and puts them in this repository's "texteller-onnx" release with checksums,
+# where Spring's build downloads them. Pinned to the TexTeller commit Spring
+# was tested with. Run it by hand from the Actions tab. It changes nothing else.
+name: math reader (TexTeller)
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Hugging Face model to copy
+        default: OleehyO/TexTeller
+
+permissions:
+  contents: write
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      MODEL: ${{ inputs.model }}
+      TAG: texteller-onnx
+      REV: 7b96df06b9d81cdb129c3bef68b7250bc3e2b0ea
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install the exporter
+        run: |
+          set -o pipefail
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 2>&1 | tail -3 | tee -a log.txt
+          pip install "transformers==4.46.3" "optimum[exporters]==1.23.3" "onnx==1.17.0" "onnxruntime==1.20.1" "huggingface_hub==0.26.5" 2>&1 | tail -30 | tee -a log.txt
+      - name: Look at the model
+        run: |
+          set -o pipefail
+          python - <<'PY' 2>&1 | tee -a log.txt
+          import json, os
+          from huggingface_hub import HfApi
+          api = HfApi()
+          info = api.model_info(os.environ['MODEL'], files_metadata=True)
+          print('model', info.id, 'commit', info.sha, 'license', (info.card_data or {}).get('license') if info.card_data else None)
+          for s in info.siblings: print('  file', s.rfilename, s.size)
+          for m in api.list_models(search='texteller', limit=50):
+              print('  other', m.id, m.tags)
+          PY
+      - name: Download its ONNX files
+        run: |
+          set -o pipefail
+          python - <<'PY' 2>&1 | tee -a log.txt
+          import os
+          from huggingface_hub import HfApi, snapshot_download
+          sha = os.environ['REV']
+          print('commit', sha)
+          snapshot_download(os.environ['MODEL'], revision=sha, local_dir='full', allow_patterns=['encoder_model.onnx', 'decoder_model_merged.onnx', '*.json', 'merges.txt', 'LICENSE*', 'README.md'])
+          print(sorted(os.listdir('full')))
+          PY
+          ls -la full | tee -a log.txt
+      - name: Make the 8-bit version
+        run: |
+          set -o pipefail
+          mkdir -p int8
+          python - <<'PY' 2>&1 | tee -a log.txt
+          import os, shutil, onnxruntime as ort
+          from onnxruntime.quantization import quantize_dynamic, QuantType
+          for f in sorted(os.listdir('full')):
+              if f.endswith('.onnx'):
+                  quantize_dynamic(f'full/{f}', f'int8/{f}', weight_type=QuantType.QInt8, op_types_to_quantize=['MatMul', 'Gemm'], extra_options={'EnableSubgraph': True})
+                  s = ort.InferenceSession(f'int8/{f}', providers=['CPUExecutionProvider'])
+                  print('int8', f, os.path.getsize(f'int8/{f}'))
+                  for i in s.get_inputs(): print('   in ', i.name, i.type, i.shape)
+                  for o in s.get_outputs(): print('   out', o.name, o.type, o.shape)
+              elif os.path.isfile(f'full/{f}'):
+                  shutil.copy(f'full/{f}', f'int8/{f}')
+          PY
+          ls -la int8 | tee -a log.txt
+      - name: Pack
+        run: |
+          set -o pipefail
+          mkdir -p out
+          # Loose files, so a server can stream each one to disk without unzipping.
+          cp int8/encoder_model.onnx int8/decoder_model_merged.onnx int8/tokenizer.json out/
+          cp full/config.json out/config.json
+          cp hf/LICENSE out/LICENSE 2>/dev/null || true
+          (cd out && sha256sum *) | tee -a log.txt
+          (cd int8 && sha256sum *) | tee -a log.txt
+      - name: Put it in the release
+        if: always()
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Math reader: TexTeller (ONNX)" --notes "TexTeller by OleehyO (Apache-2.0), from Hugging Face model $MODEL, 8-bit ONNX for Spring's math reader. Made by .github/workflows/texteller.yml."
+          mkdir -p out; cp log.txt out/ || true
+          gh release upload "$TAG" out/* --clobber
