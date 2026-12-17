@@ -1,0 +1,5 @@
+# Pinned so the builds come out the same each time.
+onnx==1.17.0
+onnxruntime==1.20.1
+huggingface_hub==0.26.5
+numpy<2

@@ -19,11 +19,10 @@ SHA-256:
 
 ## texteller/ (Git LFS)
 
-Every TexTeller release (1.0, 2.0, 3.0, by OleehyO, Apache-2.0, see LICENSE) as
-ONNX at fp32, fp16, int8 and q4, built by `.github/workflows/texteller-builds.yml`
-from the Hugging Face model OleehyO/TexTeller at the commits named there.
-TexTeller 1.0 and 2.0 were exported from their PyTorch weights with Optimum;
-the fp16, int8 and q4 files are quantized copies. No weights were retrained.
-Sizes and SHA-256 sums are in `texteller/models.json`. Spring's browsers
-download them from media.githubusercontent.com, which allows any site.
-TexTeller 3.0 at fp32 isn't copied: it's the official file on Hugging Face.
+TexTeller 3.0 (by OleehyO, Apache-2.0, see LICENSE) as ONNX at int8 and q4, built by `.github/workflows/texteller-builds.yml` (scripts/texteller_build.py)
+from the official ONNX export in the Hugging Face model OleehyO/TexTeller at
+commit 7b96df06b9d81cdb129c3bef68b7250bc3e2b0ea. int8 is onnxruntime quantize_dynamic;
+q4 is MatMulNBits with blocks of 32. No weights were retrained. Sizes and
+SHA-256 sums are in `texteller/models.json`. Spring's browsers download them
+from media.githubusercontent.com, which allows any site. The fp32 build isn't
+copied: Spring downloads the official file from Hugging Face.
