@@ -1,0 +1,38 @@
+{
+ "3": {
+  "int8": {
+   "files": {
+    "decoder_model_merged.onnx": {
+     "bytes": 278602175,
+     "sha256": "0de0291c4f3aded690c9d19cc3969a4718a87a66741f018065a540f04a0705c6"
+    },
+    "encoder_model.onnx": {
+     "bytes": 88916955,
+     "sha256": "d5918a599aa3cb3e1e9e89ad194c77d07c58fdae4e5255b797fd7174b2fc9740"
+    },
+    "tokenizer.json": {
+     "bytes": 1044328,
+     "sha256": "3fd70ac72edab8213b7dd13271b3c69b6c2252ab3e04f8045939dad0847309be"
+    }
+   },
+   "rev": "7b96df06b9d81cdb129c3bef68b7250bc3e2b0ea"
+  },
+  "q4": {
+   "files": {
+    "decoder_model_merged.onnx": {
+     "bytes": 199134696,
+     "sha256": "08297366da81d980d8ada8bf7e9ce9f8806e64e180388970f5aab895dd3ba9e0"
+    },
+    "encoder_model.onnx": {
+     "bytes": 56910034,
+     "sha256": "5b6c8528b1345704e35b02061aaf9c0a9dec95690e9021447cc3ce4e41a14beb"
+    },
+    "tokenizer.json": {
+     "bytes": 1044328,
+     "sha256": "3fd70ac72edab8213b7dd13271b3c69b6c2252ab3e04f8045939dad0847309be"
+    }
+   },
+   "rev": "7b96df06b9d81cdb129c3bef68b7250bc3e2b0ea"
+  }
+ }
+}
