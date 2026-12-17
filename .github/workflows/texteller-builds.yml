@@ -51,7 +51,7 @@ jobs:
         run: |
           set -o pipefail
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 2>&1 | tail -2
-          pip install "transformers==4.46.3" "optimum[exporters]==1.23.3" "onnx==1.17.0" "onnxruntime==1.20.1" "huggingface_hub==0.26.5" "onnxscript==0.1.0" 2>&1 | tail -2
+          pip install "transformers==4.46.3" "optimum[exporters]==1.23.3" "onnx==1.17.0" "onnxruntime==1.20.1" "huggingface_hub==0.26.5" "onnxscript==0.1.0" "onnx-ir" 2>&1 | tail -2
       - name: Build
         working-directory: /mnt/work
         run: |
