@@ -1,0 +1,145 @@
+# Builds every TexTeller release (by OleehyO, Apache-2.0) as ONNX at each bit
+# width Spring's math reader offers, and keeps the files here in Git LFS, where a
+# browser can download them from media.githubusercontent.com (it allows any site).
+#
+#   texteller/<version>/<bits>/encoder_model.onnx, decoder_model_merged.onnx, tokenizer.json
+#   texteller/models.json   sizes and SHA-256 of every file, for Spring's model list
+#
+# TexTeller 1 and 2 have only PyTorch weights, so they're exported with Optimum.
+# TexTeller 3 starts from its official ONNX export; its full-size (fp32) files are
+# not copied here because Spring downloads them from Hugging Face as they are.
+# fp16: weights in half precision, inputs and outputs left in fp32.
+# int8: onnxruntime quantize_dynamic, MatMul and Gemm. q4: MatMulNBits, blocks of 32.
+# Run it by hand from the Actions tab (public repo, so it costs nothing).
+name: TexTeller builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: Which versions, as JSON
+        default: '["1","2","3"]'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      # One at a time: each one commits to main.
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(inputs.versions) }}
+    env:
+      V: ${{ matrix.version }}
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Make room
+        run: |
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          df -h / /mnt
+      - name: Install the exporter
+        run: |
+          set -o pipefail
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 2>&1 | tail -2
+          pip install "transformers==4.46.3" "optimum[exporters]==1.23.3" "onnx==1.17.0" "onnxruntime==1.20.1" "huggingface_hub==0.26.5" 2>&1 | tail -2
+      - name: Build
+        working-directory: /mnt/work
+        run: |
+          set -o pipefail
+          python - <<'PY' 2>&1 | tee -a log.txt
+          import hashlib, json, os, shutil
+          import numpy as np, onnx, onnxruntime as ort
+          from huggingface_hub import snapshot_download
+          from onnxruntime.quantization import quantize_dynamic, QuantType
+          from onnxruntime.quantization.matmul_4bits_quantizer import MatMul4BitsQuantizer
+          from onnxruntime.transformers.float16 import convert_float_to_float16
+
+          # The Hugging Face commits of each release (see the news in TexTeller's README).
+          REVS = {
+              '1': 'adeedf2bee69a93866f7d76e3f8d29c9b4cd9ceb',  # TexTeller 1.0, 2024-02-11
+              '2': '1d887616fc4cc307a8907417e6359cb11b06179b',  # TexTeller 2.0, last update 2024-05-02
+              '3': '7b96df06b9d81cdb129c3bef68b7250bc3e2b0ea',  # TexTeller 3.0, 2024-06-22 (with its ONNX export)
+          }
+          V = os.environ['V']; rev = REVS[V]
+          FILES = ['encoder_model.onnx', 'decoder_model_merged.onnx']
+          if V == '3':
+              snapshot_download('OleehyO/TexTeller', revision=rev, local_dir='fp32', allow_patterns=FILES + ['tokenizer.json'])
+          else:
+              snapshot_download('OleehyO/TexTeller', revision=rev, local_dir='hf', allow_patterns=['*.json', 'merges.txt', 'model.safetensors'])
+              from optimum.exporters.onnx import main_export
+              main_export('hf', output='fp32', task='image-to-text-with-past', device='cpu')
+              shutil.copy('hf/tokenizer.json', 'fp32/tokenizer.json')
+          print('fp32', sorted(os.listdir('fp32')))
+
+          def fp16(src, dst): onnx.save(convert_float_to_float16(onnx.load(src), keep_io_types=True, disable_shape_infer=True), dst)
+          def int8(src, dst): quantize_dynamic(src, dst, weight_type=QuantType.QInt8, op_types_to_quantize=['MatMul', 'Gemm'], extra_options={'EnableSubgraph': True})
+          def q4(src, dst):
+              q = MatMul4BitsQuantizer(onnx.load(src), block_size=32, is_symmetric=True)
+              q.process()
+              q.model.save_model_to_file(dst, use_external_data_format=False)
+          BUILDS = {'fp32': None, 'fp16': fp16, 'int8': int8, 'q4': q4}
+
+          # A quick check that each build still reads: greedy tokens on a made-up picture, against fp32.
+          def tokens(d):
+              enc = ort.InferenceSession(f'{d}/encoder_model.onnx', providers=['CPUExecutionProvider'])
+              dec = ort.InferenceSession(f'{d}/decoder_model_merged.onnx', providers=['CPUExecutionProvider'])
+              img = np.ones((1, 1, 448, 448), np.float32)
+              img[0, 0, 200:240, 60:380] = 0; img[0, 0, 100:340, 200:240] = 0  # a plus sign
+              img = (img - 0.9545467) / 0.15394445
+              hs = enc.run(None, {'pixel_values': img})[0]
+              names = [o.name for o in dec.get_outputs()]
+              past = {i.name: np.zeros((1, 16, hs.shape[1] if 'encoder' in i.name else 0, 64), np.float32) for i in dec.get_inputs() if i.name.startswith('past_key_values')}
+              out, tok = [], 0
+              for n in range(12):
+                  r = dict(zip(names, dec.run(None, {**past, 'input_ids': np.array([[tok]], np.int64), 'encoder_hidden_states': hs, 'use_cache_branch': np.array([n > 0])})))
+                  tok = int(r['logits'][0, -1].argmax()); out.append(tok)
+                  for k in list(past):
+                      if '.decoder.' in k or n == 0: past[k] = r[k.replace('past_key_values', 'present')]
+                  if tok == 2: break
+              return out
+
+          base = tokens('fp32'); print('fp32 tokens', base)
+          dest = f'{os.environ["GITHUB_WORKSPACE"]}/texteller/{V}'
+          entries = {}
+          for bits, make in BUILDS.items():
+              if make:
+                  os.makedirs(bits, exist_ok=True)
+                  for f in FILES: make(f'fp32/{f}', f'{bits}/{f}')
+                  shutil.copy('fp32/tokenizer.json', f'{bits}/tokenizer.json')
+                  print(bits, 'tokens', tokens(bits))
+              # TexTeller 3's fp32 files stay on Hugging Face; everything else is kept here.
+              if V == '3' and bits == 'fp32': continue
+              os.makedirs(f'{dest}/{bits}', exist_ok=True)
+              files = {}
+              for f in FILES + ['tokenizer.json']:
+                  shutil.copy(f'{bits}/{f}', f'{dest}/{bits}/{f}')
+                  b = open(f'{bits}/{f}', 'rb').read()
+                  files[f] = {'bytes': len(b), 'sha256': hashlib.sha256(b).hexdigest()}
+              entries[bits] = {'rev': rev, 'files': files}
+              print(bits, json.dumps(files))
+
+          m = f'{os.environ["GITHUB_WORKSPACE"]}/texteller/models.json'
+          all = json.load(open(m)) if os.path.exists(m) else {}
+          all[V] = entries
+          json.dump(all, open(m, 'w'), indent=1, sort_keys=True)
+          PY
+      - name: Commit
+        run: |
+          set -o pipefail
+          git lfs install --local
+          git config user.name 'spring-models bot'
+          git config user.email 'actions@users.noreply.github.com'
+          git add .gitattributes texteller
+          git commit -q -m "TexTeller $V: ONNX builds"
+          for i in 1 2 3; do git pull -q --rebase origin main && git push -q origin HEAD:main && break; sleep 5; done
+          git lfs ls-files | tail -20
